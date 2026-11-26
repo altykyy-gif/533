@@ -3991,10 +3991,37 @@
       if (field) field.value = generateUniqueRegistrationNumber();
     }
 
-    function findRegistrationDuplicate(regNo, excludeId = '') {
-      const key = String(regNo ?? '').trim();
+    // توحيد رقم القيد للمقارنة فقط (أرقام هندية/عربية -> إنجليزية، وإزالة المسافات).
+    function normalizeRegNoKey(regNo) {
+      return String(regNo ?? '')
+        .replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660))
+        .replace(/[\u06F0-\u06F9]/g, d => String(d.charCodeAt(0) - 0x06F0))
+        .replace(/\s+/g, '')
+        .toLowerCase();
+    }
+
+    // رقم القيد لا يتكرر داخل نفس العام الدراسي (المعيار: رقم القيد + العام، وليس الاسم).
+    function findRegistrationDuplicate(regNo, academicYear, excludeId = '') {
+      const key = normalizeRegNoKey(regNo);
       if (!key) return null;
-      return studentsCache.find(s => s.id !== excludeId && String(s.regNo ?? '').trim() === key) || null;
+      const year = normalizeAcademicYear(academicYear);
+      return studentsCache.find(s =>
+        s.id !== excludeId &&
+        normalizeRegNoKey(s.regNo) === key &&
+        normalizeAcademicYear(s.academicYear) === year
+      ) || null;
+    }
+
+    // سجلات بنفس رقم القيد في أعوام أخرى (مسموحة، لكن تحتاج تأكيد أنه نفس الطالب).
+    function findRegistrationInOtherYears(regNo, academicYear, excludeId = '') {
+      const key = normalizeRegNoKey(regNo);
+      if (!key) return [];
+      const year = normalizeAcademicYear(academicYear);
+      return studentsCache.filter(s =>
+        s.id !== excludeId &&
+        normalizeRegNoKey(s.regNo) === key &&
+        normalizeAcademicYear(s.academicYear) !== year
+      );
     }
 
     async function ensureRegistrationNumbers() {
@@ -4088,10 +4115,26 @@
         return;
       }
 
-      const duplicateRegNo = findRegistrationDuplicate(studentData.regNo, editId);
+      // رقم القيد: ممنوع تكراره في نفس العام الدراسي فقط.
+      const duplicateRegNo = findRegistrationDuplicate(studentData.regNo, studentData.academicYear, editId);
       if (duplicateRegNo) {
-        alert(`لا يمكن حفظ الطالب.\n\nرقم القيد ${studentData.regNo} مستخدم بالفعل ولا يجوز تكراره في أي عام دراسي.\n\nالطالب المسجل: ${duplicateRegNo.name}`);
+        alert(`لا يمكن حفظ الطالب.\n\nرقم القيد ${studentData.regNo} مستخدم بالفعل في العام الدراسي ${studentData.academicYear}.\n\nالطالب المسجل: ${duplicateRegNo.name}`);
         return;
+      }
+
+      // رقم القيد موجود في عام آخر: مسموح بشرط أن يكون لنفس الطالب.
+      // التحقق لا يعتمد على الاسم (لأن الاسم قد يُعدَّل)، ويُطلب فقط عند إضافة سجل جديد
+      // أو عند تغيير رقم القيد/العام، فلا يزعجك تعديل الاسم أو بقية البيانات.
+      const regOrYearChanged = !previousStudent ||
+        normalizeRegNoKey(previousStudent.regNo) !== normalizeRegNoKey(studentData.regNo) ||
+        normalizeAcademicYear(previousStudent.academicYear) !== normalizeAcademicYear(studentData.academicYear);
+      if (regOrYearChanged) {
+        const otherYears = findRegistrationInOtherYears(studentData.regNo, studentData.academicYear, editId);
+        if (otherYears.length) {
+          const list = otherYears.map(o => `• عام ${normalizeAcademicYear(o.academicYear)} — جلوس ${o.seatNo || '-'} — ${o.name || '-'}`).join('\n');
+          const sameStudent = confirm(`رقم القيد ${studentData.regNo} مسجل سابقًا في عام آخر:\n\n${list}\n\nيُسمح بتكرار رقم القيد في عام مختلف بشرط أن يكون لنفس الطالب.\n\nهل هذا هو نفس الطالب؟`);
+          if (!sameStudent) return;
+        }
       }
 
       await idbPut('students', studentData);
